@@ -21,6 +21,39 @@ any point on the pitch, given their current kinematic state. Developed on
 PFF FC football tracking (FIFA World Cup 2022), and evaluated cross-sport on NFL
 (Big Data Bowl 2019) and NBA (SportVU) tracking.
 
+## Update (December 2026): temporally smooth surfaces
+
+The paper models (`mlp.pt`, ...) estimate each player's state with a centred
+0.3 s Savitzky-Golay filter. Its acceleration is noisy and is clipped to zero on
+and off, so surfaces computed frame after frame flicker. The new
+`outputs/ffpc_match/mlp_causal.pt` (seeds in `mlp_causal_seed4{2,3,4}.pt`)
+changes two things:
+
+- **Past-only state** (`src/pipeline/causal_state.py`): velocity and acceleration
+  from one-sided polynomial fits over the last 1.0 s and 2.0 s, so frame *k*
+  never uses later frames. Every on-pitch player gets a state; short or
+  implausible histories (e.g. identity swaps) fall back to v = a = 0.
+- **Target-relative inputs** (`TargetRelTTAModel` in `src/model/mlp.py`): the
+  MLP sees velocity and acceleration along and across the player-to-target
+  direction instead of a heading frame, which is undefined for a standing player.
+
+FFPC, 64 matches, 9 test games, mean of 3 seeds:
+
+| model | pinball | coverage | surface jitter (J2) |
+|---|---|---|---|
+| paper recipe, retrained on the same split | 0.02799 | 0.9896 | 0.252 |
+| `mlp_causal.pt` | 0.02828 | 0.9893 | 0.035 |
+
+J2 = mean |second difference in time| of the predicted times at 15 fps, over
+cells reached in under 5 s, on the 22-player surfaces. Surfaces are 7× smoother for +1% pinball (the gap is at speeds above 5 m/s).
+The paper's numbers use `mlp.pt`. `compute_surface` picks the right state
+estimator from the checkpoint:
+
+```bash
+python -m scripts.compute_surface --tracking my_match.parquet --frame 12345 \
+    --model outputs/ffpc_match/mlp_causal.pt
+```
+
 ## Setup
 
 ```bash
@@ -35,7 +68,8 @@ dataset with `KOGNIA_DATASET=<name>` (or `DATASET` in `src/config.py`).
 **Pre-trained checkpoints** for the canonical runs ship in
 `outputs/<dataset>/*.pt` (`mlp.pt` = base MLP, `mlp_profile_vmax*.pt` =
 player-profile MLP, `*_seed4x.pt` = seed band, `mlp_arealoss_*` = area-aware
-auxiliary loss, `outputs/ffpc_pass/` = ball-pass model).
+auxiliary loss, `outputs/ffpc_pass/` = ball-pass model, `mlp_causal*.pt` = smooth-surface
+model, see the update above).
 
 ## Pipeline
 

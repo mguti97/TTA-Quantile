@@ -9,6 +9,8 @@ centre origin, 29.97 fps -- see src/tracking_df.py. Raw PFF
     python -m scripts.compute_surface --tracking my.csv --frame 900 --period 2 \\
         --rename frame=frameNum side=team shirt=jerseyNum --origin corner --plot
     python -m scripts.compute_surface --tracking "Tracking Data/3813.jsonl.bz2" --frame 5000
+    python -m scripts.compute_surface --tracking my_match.parquet --frame 12345 \\
+        --model outputs/ffpc_match/mlp_causal.pt     # smooth across frames (past-only state)
 
 Writes outputs/surfaces/<stem>_p<period>_f<frame>.npz with
     tta      (n, nx, ny)  per-player minimum time to arrive at each cell (s)
@@ -99,6 +101,8 @@ def main():
                     help="corner: x/y run 0..105 / 0..68 and are shifted to the centre")
     ap.add_argument("--res", type=float, default=GRID_RES, help="grid resolution (m)")
     ap.add_argument("--suvat", action="store_true", help="also store the SUVAT baseline")
+    ap.add_argument("--state", choices=("canonical", "causal"), default=None,
+                    help="kinematic state estimator (default: the one the model was trained with)")
     ap.add_argument("--out", default=str(ROOT / "outputs" / "surfaces"))
     ap.add_argument("--plot", action="store_true", help="save a team-min PNG")
     ap.add_argument("--plot-players", action="store_true", help="save one PNG per player")
@@ -109,7 +113,7 @@ def main():
                      scale=args.scale, origin=args.origin)
     model = load_model(args.model, device)
     s = compute_surfaces(df, args.frame, model, device, period=args.period,
-                         res=args.res, with_suvat=args.suvat)
+                         res=args.res, with_suvat=args.suvat, state=args.state)
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -118,14 +122,14 @@ def main():
     arrays = dict(tta=s.tta, team_min=s.team_min, xs=s.xs, ys=s.ys, team=s.team,
                   jersey=np.asarray(s.jersey), player_id=s.player_id,
                   player_name=np.asarray(s.player_name), pos=s.pos, vel=s.vel, acc=s.acc,
-                  period=s.period, frame_num=s.frame_num, model=str(args.model))
+                  period=s.period, frame_num=s.frame_num, model=str(args.model), state=s.state)
     if s.suvat is not None:
         arrays["suvat"] = s.suvat
     np.savez_compressed(f"{base}.npz", **arrays)
 
     print(f"period {s.period} frame {s.frame_num}: {len(s.team)} surfaces "
           f"({(s.team == 0).sum()} home, {(s.team == 1).sum()} away), grid "
-          f"{len(s.xs)}x{len(s.ys)} @ {args.res:g} m -> {base}.npz")
+          f"{len(s.xs)}x{len(s.ys)} @ {args.res:g} m, {s.state} state -> {base}.npz")
     if s.skipped:
         print(f"  no valid state (short run / failed clipping): {', '.join(s.skipped)}")
     if args.plot:

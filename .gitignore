@@ -29,6 +29,10 @@
 !/outputs/ffpc_match/mlp_profile_vmax_vmaxtrain_seed45.pt
 !/outputs/ffpc_match/mlp_profile_vmax_vmaxtrain_seed46.pt
 !/outputs/ffpc_match/mlp.pt
+!/outputs/ffpc_match/mlp_causal.pt
+!/outputs/ffpc_match/mlp_causal_seed42.pt
+!/outputs/ffpc_match/mlp_causal_seed43.pt
+!/outputs/ffpc_match/mlp_causal_seed44.pt
 !/outputs/ffpc_match/mlp_seed42.pt
 !/outputs/ffpc_match/mlp_seed43.pt
 !/outputs/ffpc_match/mlp_seed44.pt

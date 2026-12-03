@@ -40,6 +40,7 @@ import torch
 from . import config
 from .data_loader import Match
 from .inference.heatmap import heatmaps_for_frame, pitch_grid
+from .pipeline.causal_state import CAUSAL_WA_S, causal_inference_state
 from .pipeline.cleaning import clean_track
 
 FFPC_COLUMNS = ("period", "frameNum", "team", "jerseyNum", "x", "y")
@@ -263,6 +264,7 @@ class FrameSurfaces:
     xs: np.ndarray           # (nx,) cell-centre x (m)
     ys: np.ndarray           # (ny,) cell-centre y (m)
     skipped: list[str]       # players tracked at the frame but without a valid state
+    state: str = "canonical"  # kinematic state estimator: canonical or causal
 
 
 def select_frame(df: pd.DataFrame, frame_num: int, period: int | None = None) -> int:
@@ -281,19 +283,31 @@ def select_frame(df: pd.DataFrame, frame_num: int, period: int | None = None) ->
 
 
 def load_model(path: str | Path, device):
-    from .model.mlp import TTAModel
+    """Load a 6-feature checkpoint: a base TTAModel or a causal TargetRelTTAModel."""
+    from .model.mlp import TargetRelTTAModel, TTAModel
 
     sd = torch.load(path, map_location=device)
+    if "arch_target_rel" in sd:
+        model = TargetRelTTAModel(use_acc=bool(sd["arch_target_rel"].item() > 0.5)).to(device)
+        model.load_state_dict(sd)
+        return model.eval()
     in_dim = sd["net.0.weight"].shape[1]
     if in_dim != config.N_FEATURES:
         raise ValueError(
             f"{path} expects {in_dim} features; only the 6-feature base checkpoints "
-            "(mlp.pt, mlp_arealoss_*.pt, mlp_seed*.pt, ...) work from tracking alone"
+            "(mlp.pt, mlp_causal*.pt, mlp_arealoss_*.pt, mlp_seed*.pt, ...) work from tracking alone"
         )
     hidden = [sd[k].shape[0] for k in sorted(sd) if k.endswith(".weight")][:-1]
     model = TTAModel(in_dim=in_dim, hidden=hidden).to(device)
     model.load_state_dict(sd)
     return model.eval()
+
+
+def default_state(model) -> str:
+    """State estimator a checkpoint was trained with: causal for TargetRelTTAModel."""
+    from .model.mlp import TargetRelTTAModel
+
+    return "causal" if isinstance(model, TargetRelTTAModel) else "canonical"
 
 
 def compute_surfaces(
@@ -304,6 +318,7 @@ def compute_surfaces(
     period: int | None = None,
     res: float = config.GRID_RES,
     with_suvat: bool = False,
+    state: str | None = None,
 ) -> FrameSurfaces:
     """TTA surface of every player with a valid kinematic state at one frame.
 
@@ -311,17 +326,40 @@ def compute_surfaces(
     velocity, acceleration) is estimated exactly as at training time; players in
     a run too short to smooth, or whose state fails the physics clipping, are
     listed in `skipped` instead of getting a surface.
+
+    `state` = "canonical" (centred Savitzky-Golay, as the paper models were
+    trained) or "causal" (past-only fit, src/pipeline/causal_state.py, as the
+    mlp_causal*.pt models were trained; smooth surfaces frame to frame). None
+    picks the one matching `model`. In causal mode every on-pitch player gets a
+    surface: without enough history (or after an implausible fit, e.g. an
+    identity swap) the state falls back to v = a = 0 or to velocity only.
     """
+    state = state or default_state(model)
+    if state not in ("canonical", "causal"):
+        raise ValueError(f"state must be canonical or causal, got {state!r}")
     _require_ffpc_config()
     period = select_frame(df, frame_num, period)
     ctx = int(round(CONTEXT_S * config.FPS))
-    win = df[(df["period"] == period) & df["frameNum"].between(frame_num - ctx, frame_num + ctx)]
+    if state == "causal":   # past only, long enough for the acceleration window
+        back = int(round((CAUSAL_WA_S + 1.0) * config.FPS))
+        win = df[(df["period"] == period) & df["frameNum"].between(frame_num - back, frame_num)]
+    else:
+        win = df[(df["period"] == period) & df["frameNum"].between(frame_num - ctx, frame_num + ctx)]
     match = match_from_dataframe(win)
     t = int(np.searchsorted(match.frame, frame_num))
 
     keep, states, skipped = [], [], []
     for p in range(match.P):
         if match.in_field[t, p] != 1:
+            continue
+        if state == "causal":
+            pos, vel, acc, mode = causal_inference_state(match.positions[:, p].astype(float),
+                                                         match.in_field[:, p])
+            if mode[t] >= 0:
+                keep.append(p)
+                states.append((pos[t], vel[t], acc[t]))
+            else:
+                skipped.append(match.player_name[p])
             continue
         tr = clean_track(match.positions[:, p], match.in_field[:, p], p, period)
         if tr.state_valid[t]:
@@ -351,5 +389,5 @@ def compute_surfaces(
         team=team, jersey=[keys[p][1] for p in keep],
         player_id=match.player_id[keep], player_name=[names[p] for p in keep],
         pos=np.stack([s[0] for s in states]), vel=np.stack([s[1] for s in states]),
-        acc=np.stack([s[2] for s in states]), xs=xs, ys=ys, skipped=skipped,
+        acc=np.stack([s[2] for s in states]), xs=xs, ys=ys, skipped=skipped, state=state,
     )
