@@ -59,7 +59,7 @@ def _fits_resident(device, *arrays) -> bool:
 
 def train(X_tr, y_tr, X_va, y_va, device=None, verbose=True, in_dim=None,
           tau=PINBALL_TAU, hidden=None, area_lam=0.0, area_horizons=None,
-          area_jitter=False, force_streaming=False, seed=SEED):
+          area_jitter=False, force_streaming=False, seed=SEED, model_cls=None):
     """``seed`` controls ONLY training stochasticity (weight init, batch
     shuffling, and the area-aux val-state subsample below) -- the dataset
     (X_tr/y_tr/X_va/y_va, already split upstream) is unaffected."""
@@ -68,7 +68,7 @@ def train(X_tr, y_tr, X_va, y_va, device=None, verbose=True, in_dim=None,
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     kwargs = {"hidden": hidden} if hidden is not None else {}
-    model = TTAModel(in_dim=in_dim or N_FEATURES, **kwargs).to(device)
+    model = (model_cls or TTAModel)(in_dim=in_dim or N_FEATURES, **kwargs).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=LR)
 
     # resident tensors -- on the GPU when it has room, else CPU + per-batch copy.
